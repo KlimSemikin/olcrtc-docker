@@ -1,10 +1,14 @@
 name: Publish olcRTC container
+run-name: Publish olcRTC (${{ inputs.version }})
 
 on:
-  push:
-    branches: [main]
-    paths: [Dockerfile, .github/workflows/publish.yml]
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Версия olcRTC, например 0.17.0, или latest для последнего стабильного релиза'
+        required: true
+        default: latest
+        type: string
 
 permissions:
   contents: read
@@ -14,16 +18,37 @@ concurrency:
   group: publish-olcrtc
   cancel-in-progress: false
 
-env:
-  OLCRTC_VERSION: '0.17.0'
-  OLCRTC_COMMIT: 00189effcb03c7a3ca1f5a8d0dc46b8f64283b7e
-
 jobs:
   publish:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - name: Resolve upstream release
+        id: release
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          release_api=https://api.github.com/repos/ghostlane-project/olcrtc/releases
+          if [[ "$REQUESTED_VERSION" == latest ]]; then
+            endpoint=latest
+          elif [[ "$REQUESTED_VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            endpoint="tags/v${REQUESTED_VERSION#v}"
+          else
+            echo '::error::Enter latest or a version such as 0.17.0.'
+            exit 1
+          fi
+
+          release=$(curl --fail --silent --show-error --retry 3 "$release_api/$endpoint")
+          tag=$(jq -er 'select(.draft == false and .prerelease == false) | .tag_name' <<< "$release")
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo '::error::The upstream release tag must have the form vMAJOR.MINOR.PATCH.'
+            exit 1
+          fi
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+          printf 'OLCRTC_VERSION=%s\n' "${tag#v}" >> "$GITHUB_ENV"
+
       - name: Check out this repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -33,14 +58,16 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: ghostlane-project/olcrtc
-          ref: refs/tags/v${{ env.OLCRTC_VERSION }}
+          ref: refs/tags/${{ steps.release.outputs.tag }}
           path: upstream
           persist-credentials: false
 
-      - name: Verify upstream commit and set image name
+      - name: Record upstream commit and set image name
         run: |
-          test "$(git -C upstream rev-parse HEAD)" = "$OLCRTC_COMMIT"
+          upstream_commit=$(git -C upstream rev-parse HEAD)
+          printf 'OLCRTC_COMMIT=%s\n' "$upstream_commit" >> "$GITHUB_ENV"
           printf 'IMAGE=ghcr.io/%s/olcrtc\n' "${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+          printf 'olcRTC v%s (%s)\n' "$OLCRTC_VERSION" "$upstream_commit" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Set up Buildx
         run: docker buildx create --driver docker-container --use
