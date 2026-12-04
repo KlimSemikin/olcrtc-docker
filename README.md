@@ -26,4 +26,4 @@ docker compose up -d
 
 Для обновления версии поменяйте `OLCRTC_VERSION` и `OLCRTC_COMMIT` в `.github/workflows/publish.yml`. Публикация запускается при изменении workflow или Dockerfile в `main`, также доступен ручной запуск из вкладки Actions.
 
-GitHub создаёт пакет с видимостью Private. Для скачивания без входа откройте настройки пакета `olcrtc` и выберите Public. [Документация GitHub Packages](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility).
+Пакет [olcrtc](https://github.com/KlimSemikin/olcrtc-docker/pkgs/container/olcrtc) публичный. `docker pull` работает без входа в GHCR.
