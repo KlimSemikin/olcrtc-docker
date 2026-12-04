@@ -24,11 +24,17 @@ docker compose pull
 docker compose up -d
 ```
 
-## Как опубликовать новую версию
+## Автоматическая публикация
+
+Каждый час GitHub Actions проверяет последний стабильный релиз olcRTC. Если тег `latest` уже указывает на образ этого релиза, сборка пропускается. Иначе workflow собирает и публикует новый `latest`.
+
+GitHub может отключить расписание после 60 дней без активности в публичном репозитории. Расписание можно снова включить во вкладке Actions.
+
+## Ручная публикация
 
 1. Откройте [Actions → Publish olcRTC container](https://github.com/KlimSemikin/olcrtc-docker/actions/workflows/publish.yml) и нажмите **Run workflow**.
 2. Оставьте ветку `main`. В поле `version` оставьте `latest` для последнего стабильного релиза или введите нужную версию, например `0.17.0`.
-3. Нажмите **Run workflow** и дождитесь успешной сборки. Тег образа `latest` будет указывать на выбранную версию.
+3. Нажмите **Run workflow** и дождитесь успешного запуска. Если вручную выбрали более раннюю версию, ближайшая проверка вернёт `latest` на последний стабильный релиз. Для закрепления версии укажите числовой тег в `compose.yaml`.
 4. Выполните `docker compose pull && docker compose up -d` на сервере.
 
 Пакет [olcrtc](https://github.com/KlimSemikin/olcrtc-docker/pkgs/container/olcrtc) публичный. `docker pull` работает без входа в GHCR.
