@@ -1,7 +1,9 @@
 name: Publish olcRTC container
-run-name: Publish olcRTC (${{ inputs.version }})
+run-name: Publish olcRTC (${{ inputs.version || 'latest' }})
 
 on:
+  schedule:
+    - cron: '23 * * * *'
   workflow_dispatch:
     inputs:
       version:
@@ -12,23 +14,27 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: publish-olcrtc
   cancel-in-progress: false
 
 jobs:
-  publish:
+  resolve:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      image: ${{ steps.release.outputs.image }}
+      publish: ${{ steps.registry.outputs.publish }}
     steps:
       - name: Resolve upstream release
         id: release
         shell: bash
         env:
-          REQUESTED_VERSION: ${{ inputs.version }}
+          REQUESTED_VERSION: ${{ inputs.version || 'latest' }}
         run: |
           release_api=https://api.github.com/repos/ghostlane-project/olcrtc/releases
           if [[ "$REQUESTED_VERSION" == latest ]]; then
@@ -47,8 +53,65 @@ jobs:
             exit 1
           fi
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
-          printf 'OLCRTC_VERSION=%s\n' "${tag#v}" >> "$GITHUB_ENV"
+          printf 'version=%s\n' "${tag#v}" >> "$GITHUB_OUTPUT"
+          printf 'image=%s/olcrtc\n' "${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
 
+      - name: Check whether the image is already current
+        id: registry
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.version || 'latest' }}
+          IMAGE_PATH: ${{ steps.release.outputs.image }}
+          OLCRTC_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          if [[ "$REQUESTED_VERSION" != latest ]]; then
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          token_response=$(curl --fail --silent --show-error --retry 3 --get \
+            --data-urlencode 'service=ghcr.io' \
+            --data-urlencode "scope=repository:${IMAGE_PATH}:pull" https://ghcr.io/token)
+          token=$(jq -er '.token' <<< "$token_response")
+
+          manifest_digest() {
+            local response status
+            response=$(curl --silent --show-error --retry 3 --head \
+              --dump-header - --output /dev/null --write-out '%{http_code}' \
+              --header "Authorization: Bearer $token" \
+              --header 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+              "https://ghcr.io/v2/${IMAGE_PATH}/manifests/$1") || return
+            status=${response##*$'\n'}
+            case "$status" in
+              200)
+                awk 'tolower($1) == "docker-content-digest:" { sub(/\r$/, "", $2); print $2; found=1 } END { if (!found) exit 1 }' <<< "$response"
+                ;;
+              404) ;;
+              *) printf 'GHCR returned HTTP %s for tag %s\n' "$status" "$1" >&2; return 1 ;;
+            esac
+          }
+
+          latest_digest=$(manifest_digest latest)
+          version_digest=$(manifest_digest "$OLCRTC_VERSION")
+          if [[ -n "$latest_digest" && "$latest_digest" == "$version_digest" ]]; then
+            printf 'olcRTC v%s is already published as latest.\n' "$OLCRTC_VERSION" >> "$GITHUB_STEP_SUMMARY"
+            echo 'publish=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  publish:
+    needs: resolve
+    if: needs.resolve.outputs.publish == 'true'
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      IMAGE: ghcr.io/${{ needs.resolve.outputs.image }}
+      OLCRTC_VERSION: ${{ needs.resolve.outputs.version }}
+    steps:
       - name: Check out this repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -58,15 +121,14 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: ghostlane-project/olcrtc
-          ref: refs/tags/${{ steps.release.outputs.tag }}
+          ref: refs/tags/${{ needs.resolve.outputs.tag }}
           path: upstream
           persist-credentials: false
 
-      - name: Record upstream commit and set image name
+      - name: Record upstream commit
         run: |
           upstream_commit=$(git -C upstream rev-parse HEAD)
           printf 'OLCRTC_COMMIT=%s\n' "$upstream_commit" >> "$GITHUB_ENV"
-          printf 'IMAGE=ghcr.io/%s/olcrtc\n' "${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
           printf 'olcRTC v%s (%s)\n' "$OLCRTC_VERSION" "$upstream_commit" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Set up Buildx
